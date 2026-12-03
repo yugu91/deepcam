@@ -1,0 +1,12 @@
+services:
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: deepcam-mediamtx
+    restart: unless-stopped
+    ports:
+      - "8554:8554/tcp"
+      - "8554:8554/udp"
+      - "1935:1935/tcp"
+      - "8890:8890/udp"
+    volumes:
+      - ./mediamtx.yml:/mediamtx.yml:ro

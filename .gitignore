@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Build outputs / packaged artifacts
+mac_build/build/
+mac_build/dist/
+deepcam_windows_client/
+*.zip
+
+# Large binaries (>100MB, download separately)
+windows_client/ffmpeg/ffmpeg.exe
+
+# Runtime
+uploads/
+*.pid
+*.log
