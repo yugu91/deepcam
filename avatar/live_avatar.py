@@ -64,6 +64,20 @@ class LatestFrameCamera:
         self.cap.release()
 
 
+def debug_view(img: np.ndarray, engine: AvatarEngine) -> np.ndarray:
+    """Avatar frame with the driving crop (what LivePortrait actually sees) and pose numbers burned in."""
+    out = img.copy()
+    crop = engine.last_driving_crop
+    if crop is not None:
+        k = out.shape[1] // 3
+        out[40 : 40 + k, :k] = cv2.resize(crop, (k, k))
+    if engine.last_pose is not None:
+        p = engine.last_pose
+        txt = f"dP {p[0]:+.0f} dY {p[1]:+.0f} dR {p[2]:+.0f} t {p[3]:+.2f},{p[4]:+.2f} s {p[5]:.2f}"
+        cv2.putText(out, txt, (10, out.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 0, 0), 3)
+    return out
+
+
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--avatar", default="assets/prepared/default/manifest.json", help="manifest.json from prepare_avatar.py")
@@ -91,13 +105,16 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--no-translate", action="store_true", help="ignore head translation / distance changes")
     ap.add_argument("--fade-ms", type=float, default=200.0)
     ap.add_argument("--cpu", action="store_true", help="force CPU (debug)")
+    ap.add_argument("--fp32", action="store_true", help="disable fp16 warping/decoder on MPS (slower, for comparison)")
+    ap.add_argument("--debug", action="store_true", help="preview shows the driving face crop + pose numbers")
+    ap.add_argument("--save-driving", help="also record the raw webcam frames to this mp4 (for offline repro)")
     return ap.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     print("[1/3] loading LivePortrait ...")
-    wrapper, cropper, inf_cfg, crop_cfg = lp_bridge.build_models(force_cpu=args.cpu)
+    wrapper, cropper, inf_cfg, crop_cfg = lp_bridge.build_models(force_cpu=args.cpu, half=not args.fp32)
     print(f"  device: {wrapper.device}")
     settings = Settings(
         pose_gain=args.pose_gain, exp_gain=args.exp_gain, max_yaw=args.max_yaw,
@@ -139,6 +156,8 @@ def main() -> None:
         cw, ch = (int(v) for v in args.cam_size.split("x"))
         cam = LatestFrameCamera(args.camera, cw, ch, 30)
 
+    raw_sink = None
+
     print("running. Look straight at the camera, mouth closed (neutral pose). q = quit, c = recalibrate")
     seq, n, t_report = 0, 0, time.perf_counter()
     acc = {"track_ms": 0.0, "render_ms": 0.0, "matte_ms": 0.0}
@@ -154,6 +173,12 @@ def main() -> None:
                     continue
             if args.mirror:
                 frame = cv2.flip(frame, 1)
+            if args.save_driving and cam is not None:
+                if raw_sink is None:
+                    fh, fw = frame.shape[:2]
+                    raw_sink = FFmpegSink(args.save_driving, fw, fh, 30, "8M")
+                    print(f"  recording webcam {fw}x{fh} -> {args.save_driving}")
+                raw_sink.write(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
 
             res = engine.process(frame)
             img = res.image_rgb
@@ -168,7 +193,10 @@ def main() -> None:
             now = time.perf_counter()
             overlay = f"{res.source_label} yaw {res.yaw:+.0f}" + ("" if res.tracked else "  NO FACE")
             for s in sinks:
-                s.write(img, overlay)
+                if s is preview and args.debug:
+                    s.write(debug_view(img, engine), overlay)
+                else:
+                    s.write(img, overlay)
 
             if now - t_report >= 2.0:
                 fps = n / (now - t_report)
@@ -197,6 +225,8 @@ def main() -> None:
     finally:
         for s in sinks:
             s.close()
+        if raw_sink:
+            raw_sink.close()
         if cam:
             cam.close()
         if video:

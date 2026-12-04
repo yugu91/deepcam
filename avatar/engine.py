@@ -91,7 +91,7 @@ class Settings:
     translate: bool = True          # follow head translation / scale
     switch_hysteresis: float = 6.0  # deg
     fade_ms: float = 200.0
-    redetect_every: int = 30        # full face detection period (frames) while tracking
+    redetect_every: int = 10        # full face detection period (frames) while tracking
     pose_min_cutoff: float = 0.8
     pose_beta: float = 0.05
     exp_min_cutoff: float = 2.5     # lighter smoothing on expression so lips stay in sync
@@ -121,6 +121,8 @@ class AvatarEngine:
         self.size: tuple[int, int] = (0, 0)  # (w, h)
 
         self._lmk: Optional[np.ndarray] = None
+        self.last_driving_crop: Optional[np.ndarray] = None  # RGB 256x256, for the debug inset
+        self.last_pose: Optional[np.ndarray] = None
         self._frames_since_detect = 0
         self._neutral: Optional[dict] = None
         self._pose_f = OneEuro(self.s.pose_min_cutoff, self.s.pose_beta)
@@ -207,24 +209,43 @@ class AvatarEngine:
         self._pose_f.reset()
         self._exp_f.reset()
 
+    @staticmethod
+    def _lmk_box(lmk: np.ndarray) -> np.ndarray:
+        return np.array([*lmk.min(0), *lmk.max(0)], dtype=np.float32)
+
+    def _detect(self, frame_rgb: np.ndarray) -> Optional[np.ndarray]:
+        faces = self.cropper.face_analysis_wrapper.get(
+            np.ascontiguousarray(frame_rgb[..., ::-1]), flag_do_landmark_2d_106=True, direction="large-small"
+        )
+        if not faces:
+            return None
+        return self.cropper.human_landmark_runner.run(frame_rgb, faces[0].landmark_2d_106)
+
     def _track(self, frame_rgb: np.ndarray) -> Optional[np.ndarray]:
-        """Return the 256x256 driving crop, or None when no face."""
+        """Return the 256x256 driving crop, or None when no face.
+
+        Landmarks are refined from the previous frame's landmarks (cheap); a full detection runs
+        every `redetect_every` frames, when tracking is lost, or when the tracked box jumps/resizes
+        implausibly (tracking drift is what produces melted faces).
+        """
         lmk = None
         if self._lmk is not None and self._frames_since_detect < self.s.redetect_every:
             try:
-                lmk = self.cropper.human_landmark_runner.run(frame_rgb, self._lmk)
-                self._frames_since_detect += 1
+                cand = self.cropper.human_landmark_runner.run(frame_rgb, self._lmk)
+                a, b = self._lmk_box(self._lmk), self._lmk_box(cand)
+                wa, wb = a[2] - a[0], b[2] - b[0]
+                shift = np.abs((a[:2] + a[2:]) / 2 - (b[:2] + b[2:]) / 2).max()
+                if 0.8 < wb / max(wa, 1e-3) < 1.25 and shift < 0.25 * wa:
+                    lmk = cand
+                    self._frames_since_detect += 1
             except Exception:
                 lmk = None
         if lmk is None:
-            faces = self.cropper.face_analysis_wrapper.get(
-                np.ascontiguousarray(frame_rgb[..., ::-1]), flag_do_landmark_2d_106=True, direction="large-small"
-            )
-            if not faces:
+            lmk = self._detect(frame_rgb)
+            self._frames_since_detect = 0
+            if lmk is None:
                 self._lmk = None
                 return None
-            lmk = self.cropper.human_landmark_runner.run(frame_rgb, faces[0].landmark_2d_106)
-            self._frames_since_detect = 0
         self._lmk = lmk
         crop = crop_image(
             frame_rgb, lmk, dsize=256,
@@ -232,6 +253,7 @@ class AvatarEngine:
             vy_ratio=self.crop_cfg.vy_ratio_crop_driving_video,
             flag_do_rot=False,
         )
+        self.last_driving_crop = crop["img_crop"]
         return crop["img_crop"]
 
     def _choose_source(self, target_yaw: float, now: float) -> None:
@@ -291,6 +313,7 @@ class AvatarEngine:
             kp["scale"].item() / n["scale"].item(),
         ], dtype=np.float32)
         pose = self._pose_f(pose, now)
+        self.last_pose = pose
         exp_delta_np = self._exp_f((kp["exp"] - n["exp"]).cpu().numpy(), now)
 
         s = self.s
@@ -300,7 +323,7 @@ class AvatarEngine:
         exp_delta = torch.from_numpy(exp_delta_np * s.exp_gain).to(self.device)
         if s.translate:
             t_delta = torch.zeros(1, 3, device=self.device)
-            t_delta[0, :2] = torch.from_numpy(pose[3:5])
+            t_delta[0, :2] = torch.from_numpy(np.clip(pose[3:5], -0.15, 0.15))
             scale_ratio = float(np.clip(pose[5], 0.85, 1.15))
         else:
             t_delta, scale_ratio = torch.zeros(1, 3, device=self.device), 1.0
