@@ -61,6 +61,32 @@ class OneEuro:
         return self.x
 
 
+def soft_clip(x: float, limit: float) -> float:
+    """Linear up to 60% of the limit, then eases into it (no hard wall the avatar slams into)."""
+    knee = 0.6 * limit
+    a = abs(x)
+    if a <= knee:
+        return x
+    return math.copysign(knee + (limit - knee) * math.tanh((a - knee) / (limit - knee)), x)
+
+
+def frontal_ratio(lmk203: np.ndarray) -> float:
+    """Eye distance / eye-to-mouth distance from the 203-point landmarks.
+
+    Roughly proportional to cos(yaw): it collapses as the head turns to profile, which is exactly
+    where LivePortrait's own pose/expression estimates stop being reliable.
+    """
+    l_eye = lmk203[[0, 6, 12, 18]].mean(0)
+    r_eye = lmk203[[24, 30, 36, 42]].mean(0)
+    lip = (lmk203[48] + lmk203[66]) / 2
+    return float(np.linalg.norm(l_eye - r_eye) / max(np.linalg.norm((l_eye + r_eye) / 2 - lip), 1e-3))
+
+
+def smoothstep(e0: float, e1: float, x: float) -> float:
+    t = min(max((x - e0) / (e1 - e0), 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
 # ----------------------------------------------------------------------------- data
 @dataclass
 class Source:
@@ -85,8 +111,13 @@ class Source:
 class Settings:
     pose_gain: float = 1.0          # multiply head rotation
     max_yaw: Optional[float] = None  # None = auto from sources
-    max_pitch: float = 25.0
-    max_roll: float = 25.0
+    max_pitch: float = 20.0
+    max_roll: float = 20.0
+    calib_max_yaw: float = 8.0      # neutral pose is only accepted when the head faces the camera
+    calib_max_pitch: float = 15.0
+    calib_max_roll: float = 10.0
+    reliable_yaw: float = 35.0      # beyond this (geometric) yaw the model's estimates are blended out ...
+    unreliable_yaw: float = 55.0    # ... and fully replaced by the last reliable pose/expression here
     exp_gain: float = 1.0           # multiply expression (mouth/eyes/brows)
     translate: bool = True          # follow head translation / scale
     switch_hysteresis: float = 6.0  # deg
@@ -123,6 +154,10 @@ class AvatarEngine:
         self._lmk: Optional[np.ndarray] = None
         self.last_driving_crop: Optional[np.ndarray] = None  # RGB 256x256, for the debug inset
         self.last_pose: Optional[np.ndarray] = None
+        self._ratio0: Optional[float] = None      # frontal_ratio of the neutral frame
+        self._held: Optional[tuple[np.ndarray, np.ndarray]] = None  # last reliable (pose, exp)
+        self._yaw_sign = 1.0
+        self.reliability = 1.0
         self._frames_since_detect = 0
         self._neutral: Optional[dict] = None
         self._pose_f = OneEuro(self.s.pose_min_cutoff, self.s.pose_beta)
@@ -206,6 +241,8 @@ class AvatarEngine:
     def recalibrate(self) -> None:
         """Use the next tracked frame as the neutral (straight-ahead, mouth closed) pose."""
         self._neutral = None
+        self._ratio0 = None
+        self._held = None
         self._pose_f.reset()
         self._exp_f.reset()
 
@@ -301,25 +338,54 @@ class AvatarEngine:
 
         kp = self.w.get_kp_info(self.w.prepare_source(drv))
         if self._neutral is None:
+            # Only calibrate on a frame where the user actually faces the camera; a neutral taken
+            # from a profile frame makes every later frame look like a large head turn.
+            ap, ay, ar = (abs(kp[k].item()) for k in ("pitch", "yaw", "roll"))
+            if ay > self.s.calib_max_yaw or ap > self.s.calib_max_pitch or ar > self.s.calib_max_roll:
+                src = self.sources[self._cur]
+                return FrameResult(src.img_rgb, "LOOK AT CAMERA", kp["yaw"].item(), False)
             self._neutral = {k: v.clone() for k, v in kp.items() if isinstance(v, torch.Tensor)}
+            print(f"  neutral pose captured (yaw {kp['yaw'].item():+.0f}, pitch {kp['pitch'].item():+.0f})")
         n = self._neutral
         now = time.perf_counter()
 
-        pose = np.array([
+        raw_pose = np.array([
             kp["pitch"].item() - n["pitch"].item(),
             kp["yaw"].item() - n["yaw"].item(),
             kp["roll"].item() - n["roll"].item(),
             *(kp["t"] - n["t"])[0, :2].cpu().numpy(),
             kp["scale"].item() / n["scale"].item(),
         ], dtype=np.float32)
-        pose = self._pose_f(pose, now)
+        raw_exp = (kp["exp"] - n["exp"]).cpu().numpy()
+
+        # Near profile the motion extractor under-reads yaw and hallucinates pitch/roll/expression.
+        # Measure yaw from landmark geometry instead and hold the last reliable pose/expression.
+        ratio = frontal_ratio(self._lmk)
+        if self._ratio0 is None:
+            self._ratio0 = ratio
+        yaw_geo = math.degrees(math.acos(min(ratio / self._ratio0, 1.0)))
+        if abs(raw_pose[1]) > 3:
+            self._yaw_sign = math.copysign(1.0, raw_pose[1])
+        w = 1.0 - smoothstep(self.s.reliable_yaw, self.s.unreliable_yaw, yaw_geo)
+        self.reliability = w
+        if w > 0.95 or self._held is None:
+            self._held = (raw_pose.copy(), raw_exp.copy())
+        if w < 1.0:
+            held_pose, held_exp = self._held
+            yaw = raw_pose[1]
+            raw_pose = w * raw_pose + (1 - w) * held_pose
+            # yaw keeps following the head: the larger of the model's and the geometric estimate
+            raw_pose[1] = self._yaw_sign * max(abs(yaw), yaw_geo)
+            raw_exp = w * raw_exp + (1 - w) * held_exp
+
+        pose = self._pose_f(raw_pose, now)
         self.last_pose = pose
-        exp_delta_np = self._exp_f((kp["exp"] - n["exp"]).cpu().numpy(), now)
+        exp_delta_np = self._exp_f(raw_exp, now)
 
         s = self.s
-        d_pitch = float(np.clip(pose[0] * s.pose_gain, -s.max_pitch, s.max_pitch))
-        d_yaw = float(np.clip(pose[1] * s.pose_gain, -s.max_yaw, s.max_yaw))
-        d_roll = float(np.clip(pose[2] * s.pose_gain, -s.max_roll, s.max_roll))
+        d_pitch = soft_clip(float(pose[0] * s.pose_gain), s.max_pitch)
+        d_yaw = soft_clip(float(pose[1] * s.pose_gain), s.max_yaw)
+        d_roll = soft_clip(float(pose[2] * s.pose_gain), s.max_roll)
         exp_delta = torch.from_numpy(exp_delta_np * s.exp_gain).to(self.device)
         if s.translate:
             t_delta = torch.zeros(1, 3, device=self.device)

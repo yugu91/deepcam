@@ -73,7 +73,7 @@ def debug_view(img: np.ndarray, engine: AvatarEngine) -> np.ndarray:
         out[40 : 40 + k, :k] = cv2.resize(crop, (k, k))
     if engine.last_pose is not None:
         p = engine.last_pose
-        txt = f"dP {p[0]:+.0f} dY {p[1]:+.0f} dR {p[2]:+.0f} t {p[3]:+.2f},{p[4]:+.2f} s {p[5]:.2f}"
+        txt = f"dP {p[0]:+.0f} dY {p[1]:+.0f} dR {p[2]:+.0f} s {p[5]:.2f} rel {engine.reliability:.2f}"
         cv2.putText(out, txt, (10, out.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (255, 0, 0), 3)
     return out
 
