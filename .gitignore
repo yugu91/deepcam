@@ -19,3 +19,8 @@ windows_client/ffmpeg/ffmpeg.exe
 uploads/
 *.pid
 *.log
+
+# Digital-human avatar (LivePortrait checkout + weights, generated assets, renders)
+avatar/third_party/
+avatar/assets/prepared/
+*.mp4

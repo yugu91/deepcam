@@ -1,0 +1,18 @@
+# Digital-human (LivePortrait) runtime for Apple Silicon (Mac Studio M-series).
+# Python 3.11 recommended (brew install python@3.11). torch >= 2.5 for MPS.
+torch>=2.5
+torchvision>=0.20
+onnxruntime>=1.18          # macOS wheels include the CoreML execution provider
+onnx>=1.16                 # imported by LivePortrait's vendored insightface
+requests>=2.31
+numpy>=1.26,<2.3
+opencv-python>=4.10
+scipy>=1.13
+scikit-image>=0.24
+pyyaml>=6.0
+imageio>=2.34
+pillow>=10.2
+rich>=13.7
+tyro>=0.8
+huggingface_hub>=0.34      # `hf download` for LivePortrait weights
+pyvirtualcam>=0.12         # OBS Virtual Camera output (install OBS first)
