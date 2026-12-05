@@ -10,7 +10,7 @@ old face-swap server:
 Endpoints: /api/health  /api/face (one photo, or several angles)   /api/settings  /api/start  /api/stop  /api/status  /api/recalibrate
 
     cd avatar && .venv/bin/python -m uvicorn avatar_server:app --host 0.0.0.0 --port 8000
-    (or: ./start_avatar.sh server)
+    (or as a launchd service, see service.sh: ./service.sh install)
 """
 from __future__ import annotations
 
