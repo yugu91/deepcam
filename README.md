@@ -3,7 +3,7 @@
 ## 目录结构
 
 ```
-~/项目/deepcam/
+deepcam/
 ├── server/
 │   ├── server.py           # FastAPI 控制 API (:8000)
 │   ├── swap_worker.py      # GPU 换脸 + NVENC 推流引擎
@@ -36,11 +36,11 @@
 
 ---
 
-# DeepCam Avatar — 数字人实时直播（分支 `feature/digital-human`）
+# DeepCam Avatar — 数字人实时直播
 
 用摄像头里你本人的头部姿态、表情和嘴型，实时驱动一张数字人照片（LivePortrait），在 Mac Studio（Apple Silicon）本地运行，
 输出到 OBS 虚拟摄像头或 RTMP，用于 TikTok 直播。声音用你自己的麦克风（在 OBS 里加音频源）。
-原来的换脸版本原样保存在分支 `backup/deepcam-faceswap`。
+上面的远程 GPU 换脸服务仍然保留，两者共用同一个 Windows 客户端（连哪台服务器就用哪种模式）。
 
 ```
 avatar/
