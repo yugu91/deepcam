@@ -21,7 +21,7 @@ DEFAULT_MODEL_PATH = os.environ.get(
     "DEEPCAM_MODEL_PATH",
     str(Path.home() / "deep-live-cam" / "models" / "inswapper_128.onnx"),
 )
-PUBLIC_HOST = os.environ.get("DEEPCAM_PUBLIC_HOST", "<服务器IP>")
+PUBLIC_HOST = os.environ.get("DEEPCAM_PUBLIC_HOST", "192.168.0.3")
 RTSP_PORT = int(os.environ.get("DEEPCAM_RTSP_PORT", "8554"))
 RTMP_PORT = int(os.environ.get("DEEPCAM_RTMP_PORT", "1935"))
 SRT_PORT = int(os.environ.get("DEEPCAM_SRT_PORT", "8890"))

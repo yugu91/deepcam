@@ -33,6 +33,13 @@ expression. Photorealistic, no other changes.
   理想情况大约是 0 / ±40 / ±70；相邻两张相差超过 45° 会警告
 
 ## 生成后
+
+**方式一：客户端上传（推荐）**：客户端连上数字人服务器后点“选择人物图片...”，在文件框里按住 Ctrl
+一次选中正脸和所有侧脸（顺序随意，服务器会自动找出最正的那张作为正脸并统一裁剪）。上传后状态栏会显示每张图实测的
+yaw 和可转头范围，有问题（没检测到人脸、相邻角度差太大、两张角度重复）会弹窗提示。上传的数字人在服务重启后
+不会保留，重启后要重新选一次；想长期作为默认数字人，用方式二。
+
+**方式二：在 Mac Studio 上生成默认数字人**（服务启动时自动加载，需要 `./service.sh restart`）：
 ```bash
 ./start_avatar.sh prepare assets/source/left40.png assets/source/right40.png assets/source/left70.png assets/source/right70.png
 ```

@@ -23,4 +23,10 @@ uploads/
 # Digital-human avatar (LivePortrait checkout + weights, generated assets, renders)
 avatar/third_party/
 avatar/assets/prepared/
+avatar/assets/uploads/
+avatar/logs/
 *.mp4
+release/
+
+# Local deploy targets (real server addresses / SSH keys)
+deploy.env

@@ -42,8 +42,8 @@ def main():
     parser.add_argument(
         "url",
         nargs="?",
-        default="rtsp://<服务器IP>:8554/out",
-        help="Stream URL (default: rtsp://<服务器IP>:8554/out)",
+        default="rtsp://192.168.0.3:8554/out",
+        help="Stream URL (default: rtsp://192.168.0.3:8554/out)",
     )
     parser.add_argument("--width", type=int, default=640, help="Virtual camera width (default: 640)")
     parser.add_argument("--height", type=int, default=480, help="Virtual camera height (default: 480)")

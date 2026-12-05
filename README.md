@@ -17,14 +17,15 @@
 │   ├── requirements.txt    # Windows 客户端依赖
 │   ├── start_client.bat    # Windows 一键启动脚本
 │   └── README.md           # Windows 端安装与使用指南
-└── deploy.sh               # 一键同步部署到 user@your-gpu-server
+└── deploy.sh               # 一键同步部署到 GPU 服务器（地址写在 deploy.env）
 ```
 
 ## 快速部署与使用
 
 1. **部署/更新服务端**（在 Mac 执行）：
    ```bash
-   cd ~/项目/deepcam && bash deploy.sh
+   cp deploy.env.example deploy.env   # 首次：填入服务器 SSH 地址
+   bash deploy.sh
    ```
 2. **下载 Windows 客户端**：
    在 Windows 浏览器打开 `http://<服务器IP>:8000/api/client.zip` 下载解压，双击 `start_client.bat`。

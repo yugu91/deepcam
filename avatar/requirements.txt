@@ -16,3 +16,6 @@ rich>=13.7
 tyro>=0.8
 huggingface_hub>=0.34      # `hf download` for LivePortrait weights
 pyvirtualcam>=0.12         # OBS Virtual Camera output (install OBS first)
+fastapi>=0.110             # avatar_server.py (remote client API)
+uvicorn>=0.29
+python-multipart>=0.0.9

@@ -44,6 +44,7 @@ __all__ = [
 ]
 
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 import torch.nn as nn  # noqa: E402
 import torch.nn.functional as F  # noqa: E402
@@ -109,6 +110,52 @@ def optimize_for_mps(wrapper: LivePortraitWrapper, half: bool = True) -> None:
     wrapper.spade_generator = _Half(orig_spade)
 
 
+# CPUAndGPU, not ALL: with the Neural Engine allowed, CoreML intermittently slows the PyTorch MPS
+# render that follows it by 2x (63 -> 130 ms per frame on an M5 Max, measured over 25 s runs).
+_COREML_MLPROGRAM = ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram", "MLComputeUnits": "CPUAndGPU"})
+
+
+def _coreml_session(old, feeds: dict, used: int, tol: float):
+    """Same ONNX model as `old`, on CoreML in MLProgram format; `old` if that fails or if output
+    `used` (the one the caller reads) disagrees by more than `tol`.
+
+    onnxruntime's default CoreML setting (NeuralNetwork format) splits the 203-point landmark model
+    into 20 partitions and takes ~35 ms per call on an M5 Max; MLProgram runs it whole in ~3 ms.
+    """
+    import onnxruntime as ort
+
+    path = old._model_path
+    try:
+        new = ort.InferenceSession(path, providers=[_COREML_MLPROGRAM, "CPUExecutionProvider"])
+        err = float(np.abs(old.run(None, feeds)[used] - new.run(None, feeds)[used]).max())
+    except Exception as exc:  # unsupported op / CoreML compile failure: keep the working session
+        print(f"  CoreML MLProgram unavailable for {Path(path).name}: {type(exc).__name__}", flush=True)
+        return old
+    if err > tol:
+        print(f"  CoreML MLProgram output of {Path(path).name} off by {err:.4f}; keeping the old session", flush=True)
+        return old
+    return new
+
+
+def optimize_cropper(cropper: Cropper) -> None:
+    """Move the per-frame landmark models to CoreML MLProgram (the face detector stays on CPU:
+    RetinaFace fails CoreML shape inference)."""
+    import onnxruntime as ort
+
+    if "CoreMLExecutionProvider" not in ort.get_available_providers():
+        return
+    rng = np.random.default_rng(0)
+    lr = cropper.human_landmark_runner
+    # output 2 = 203 landmarks in [0, 1] of the 224 crop: 2e-3 is under half a pixel
+    lr.session = _coreml_session(lr.session, {"input": rng.random((1, 3, 224, 224), dtype=np.float32)}, used=2, tol=2e-3)
+    lm106 = cropper.face_analysis_wrapper.models.get("landmark_2d_106")
+    if lm106 is not None:
+        shape = [1, 3, *lm106.input_size[::-1]]
+        # output 0 = 106 landmarks in [-1, 1] of the 192 crop
+        lm106.session = _coreml_session(lm106.session, {lm106.input_name: rng.random(shape, dtype=np.float32) * 2 - 1},
+                                        used=0, tol=5e-3)
+
+
 def build_models(force_cpu: bool = False, half: bool = True) -> tuple[LivePortraitWrapper, Cropper, InferenceConfig, CropConfig]:
     inf_cfg = InferenceConfig()
     inf_cfg.flag_force_cpu = force_cpu
@@ -117,4 +164,6 @@ def build_models(force_cpu: bool = False, half: bool = True) -> tuple[LivePortra
     wrapper = LivePortraitWrapper(inference_cfg=inf_cfg)
     optimize_for_mps(wrapper, half=half)
     cropper = Cropper(crop_cfg=crop_cfg, flag_force_cpu=force_cpu)
+    if not force_cpu:
+        optimize_cropper(cropper)
     return wrapper, cropper, inf_cfg, crop_cfg

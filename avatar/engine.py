@@ -104,7 +104,8 @@ class Source:
     lip_delta0: Optional[torch.Tensor]
     roi: tuple[int, int, int, int]  # x0, y0, x1, y1 of the paste-back region
     M_roi: np.ndarray               # 2x3 crop(512) -> ROI affine
-    mask_roi: np.ndarray            # (h, w, 3) float32 paste-back mask inside ROI
+    mask_roi: np.ndarray            # (h, w) float32 paste-back mask inside ROI
+    inv_mask_roi: np.ndarray        # 1 - mask_roi
 
 
 @dataclass
@@ -140,12 +141,18 @@ class FrameResult:
 
 # ----------------------------------------------------------------------------- engine
 class AvatarEngine:
-    def __init__(self, wrapper, cropper, inf_cfg, crop_cfg, settings: Optional[Settings] = None) -> None:
+    def __init__(self, wrapper, cropper, inf_cfg, crop_cfg, settings: Optional[Settings] = None,
+                 render_size: Optional[tuple[int, int]] = None) -> None:
+        """render_size=(w, h): resize the source photos to the output size once, so the per-frame
+        paste-back works on the final frame instead of a 1080x1920 one that is downscaled afterwards
+        (the face network sees a 256px crop either way, so this costs no detail)."""
         self.w = wrapper
+        self.render_size = render_size
         self.cropper = cropper
         self.inf_cfg = inf_cfg
         self.crop_cfg = crop_cfg
         self.s = settings or Settings()
+        self._auto_max_yaw = self.s.max_yaw is None  # re-derive it whenever a new set of photos is loaded
         self.device = wrapper.device
         self.sources: list[Source] = []
         self.front_idx = 0
@@ -182,6 +189,11 @@ class AvatarEngine:
         self.load_images(imgs)
 
     def load_images(self, labelled: list[tuple[str, np.ndarray]]) -> None:
+        if self.render_size is not None:
+            rw, rh = self.render_size
+            labelled = [(label, img if img.shape[1] == rw and img.shape[0] == rh
+                         else cv2.resize(img, (rw, rh), interpolation=cv2.INTER_AREA))
+                        for label, img in labelled]
         self.sources = [self._build_source(label, img) for label, img in labelled]
         h, w = self.sources[0].img_rgb.shape[:2]
         if any(s.img_rgb.shape[:2] != (h, w) for s in self.sources):
@@ -189,10 +201,11 @@ class AvatarEngine:
         self.size = (w, h)
         self.front_idx = int(np.argmin([abs(s.yaw) for s in self.sources]))
         self._cur = self.front_idx
+        self._fade_from = None  # may point past the end of the new source list
         self.weights = [(self._cur, 1.0)]
         for s in sorted(self.sources, key=lambda s: s.yaw):
             print(f"  source {s.label:28s} yaw={s.yaw:+6.1f} pitch={s.pitch:+6.1f} roll={s.roll:+6.1f}")
-        if self.s.max_yaw is None:
+        if self._auto_max_yaw:
             # a single photo should not be pushed past ~25 deg; with side photos allow their yaw + 20
             span = max(abs(s.yaw - self.sources[self.front_idx].yaw) for s in self.sources)
             self.s.max_yaw = 25.0 if span < 10 else span + 20.0
@@ -228,7 +241,8 @@ class AvatarEngine:
             exp=kp["exp"], scale=kp["scale"], t=kp["t"],
             pitch=float(kp["pitch"].item()), yaw=float(kp["yaw"].item()), roll=float(kp["roll"].item()),
             lip_delta0=lip_delta0, roi=(x0, y0, x1, y1), M_roi=M_roi,
-            mask_roi=np.ascontiguousarray(mask_full[y0:y1, x0:x1]),
+            mask_roi=np.ascontiguousarray(mask_full[y0:y1, x0:x1, 0], dtype=np.float32),
+            inv_mask_roi=np.ascontiguousarray(1.0 - mask_full[y0:y1, x0:x1, 0], dtype=np.float32),
         )
 
     @property
@@ -315,13 +329,14 @@ class AvatarEngine:
         if src.lip_delta0 is not None:
             x_d = x_d + src.lip_delta0
         out = self.w.warp_decode(src.f_s, src.x_s, x_d)
-        face = self.w.parse_output(out["out"])[0]  # 512x512 RGB
+        return self._paste(src, self.w.parse_output(out["out"])[0])  # 512x512 RGB
 
+    @staticmethod
+    def _paste(src: Source, face: np.ndarray) -> np.ndarray:
         x0, y0, x1, y1 = src.roi
         warped = cv2.warpAffine(face, src.M_roi, (x1 - x0, y1 - y0), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         frame = src.img_rgb.copy()
-        bg = frame[y0:y1, x0:x1].astype(np.float32)
-        frame[y0:y1, x0:x1] = (src.mask_roi * warped + (1 - src.mask_roi) * bg).astype(np.uint8)
+        frame[y0:y1, x0:x1] = cv2.blendLinear(warped, frame[y0:y1, x0:x1], src.mask_roi, src.inv_mask_roi)
         return frame
 
     @torch.no_grad()

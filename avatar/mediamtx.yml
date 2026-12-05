@@ -1,0 +1,24 @@
+# MediaMTX configuration for DeepCam low-latency face-swap streaming
+logLevel: info
+logDestinations: [stdout]
+
+# RTSP (lowest latency for client ingest, client pull, and OBS)
+rtsp: yes
+rtspAddress: :8554
+rtspTransports: [tcp, udp]
+
+# RTMP (universal OBS compatibility)
+rtmp: yes
+rtmpAddress: :1935
+
+# SRT (low-latency & resilient over Tailscale/WAN, natively supported by OBS)
+srt: yes
+srtAddress: :8890
+
+# Disable unused protocols to save CPU/disk
+hls: no
+webrtc: no
+
+paths:
+  all_others:
+    source: publisher

@@ -2,7 +2,9 @@
 set -euo pipefail
 
 LOCAL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REMOTE_HOST="${DEEPCAM_REMOTE:-user@your-gpu-server}"
+# Server addresses live in deploy.env (gitignored); see deploy.env.example.
+if [ -f "${LOCAL_DIR}/deploy.env" ]; then source "${LOCAL_DIR}/deploy.env"; fi
+REMOTE_HOST="${DEEPCAM_REMOTE:?set DEEPCAM_REMOTE=user@host in deploy.env (see deploy.env.example)}"
 REMOTE_DIR="${DEEPCAM_REMOTE_DIR:-~/deepcam}"
 
 echo "[1/3] Syncing project to ${REMOTE_HOST}:${REMOTE_DIR} ..."
